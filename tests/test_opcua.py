@@ -100,6 +100,19 @@ def test_set_and_reset_reach_opcua(plc: FakePLC) -> None:
     assert plc.journal() == []
 
 
+def test_values_set_by_the_plc_carry_timestamps(plc: FakePLC) -> None:
+    async def read_stamps() -> tuple[Any, Any]:
+        async with Client(plc.opcua_url) as client:
+            node = client.get_node(ua.NodeId.from_string(plc.node_id("Tank.Level")))
+            dv = await node.read_attribute(ua.AttributeIds.Value)
+            return dv.SourceTimestamp, dv.ServerTimestamp
+
+    plc.set("Tank.Level", 50)
+    source, server = run(read_stamps())
+    assert source is not None
+    assert server is not None
+
+
 def test_readonly_tag_rejects_writes(plc: FakePLC) -> None:
     with pytest.raises(ua.UaStatusCodeError):
         run(write(plc, "Batch.Count", 5, ua.VariantType.Int32))

@@ -8,6 +8,7 @@ variable ``Speed`` in the folder ``Objects/<plc>/Motor``.
 from __future__ import annotations
 
 import logging
+from datetime import datetime, timezone
 from typing import Any
 
 from asyncua import Server, ua
@@ -107,7 +108,10 @@ class OpcUaServer:
             if node is None:
                 continue
             variant = ua.Variant(values[name], VARIANT_TYPES[self.table.specs[name].type])
-            await self.server.write_attribute_value(node.nodeid, ua.DataValue(variant))
+            # a real PLC stamps every change; clients asking for timestamps should get them
+            now = datetime.now(timezone.utc)
+            data_value = ua.DataValue(variant, SourceTimestamp=now, ServerTimestamp=now)
+            await self.server.write_attribute_value(node.nodeid, data_value)
 
     async def _on_write(self, event: ServerItemCallback, _dispatcher: Any) -> None:
         if not event.is_external:

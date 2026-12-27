@@ -6,6 +6,8 @@
 - `fakeplc serve` and the pytest plugin crashed on start with asyncua 3.0 (`ns must be of type int`).
   Variables are now created with `add_variable_with_id` when asyncua has it, so both 1.x and 3.x work.
   Tests and examples pass node ids as `ua.NodeId.from_string(plc.node_id(...))`, which asyncua 3 needs.
+- Values the PLC changes are now sent over OPC UA with source and server timestamps. They had none,
+  so clients that subscribe with `TimestampsToReturn.Both` (FUXA, for example) got null timestamps.
 
 ### Added
 - `string` tag type: ASCII text with a configurable `length` (default 32, required on
