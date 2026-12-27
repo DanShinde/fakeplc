@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.1 (2026-12-27)
 
 ### Fixed
 - `fakeplc serve` and the pytest plugin crashed on start with asyncua 3.0 (`ns must be of type int`).
