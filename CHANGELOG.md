@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Fixed
+- `fakeplc serve` and the pytest plugin crashed on start with asyncua 3.0 (`ns must be of type int`).
+  Variables are now created with `add_variable_with_id` when asyncua has it, so both 1.x and 3.x work.
+  Tests and examples pass node ids as `ua.NodeId.from_string(plc.node_id(...))`, which asyncua 3 needs.
+
 ### Added
 - `string` tag type: ASCII text with a configurable `length` (default 32, required on
   Modbus), stored as two bytes per register (`ceil(length / 2)` registers, NUL padded),

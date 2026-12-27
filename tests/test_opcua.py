@@ -13,6 +13,14 @@ from fakeplc import FakePLC
 from .conftest import base_config
 
 
+def child_path(*names: str) -> Any:
+    """Browse path for get_child on asyncua 1.x (a list) and 3.x (a RelativePath)."""
+    relative_path = getattr(ua, "RelativePath", None)
+    if relative_path is not None and hasattr(relative_path, "from_browse_names"):
+        return relative_path.from_browse_names([ua.QualifiedName.from_string(n) for n in names])
+    return list(names)
+
+
 @pytest.fixture(scope="module")
 def plc() -> Iterator[FakePLC]:
     with FakePLC(base_config(), autoscan=False) as plc:
@@ -30,12 +38,13 @@ def run(coro: Any) -> Any:
 
 async def read(plc: FakePLC, *tags: str) -> list[Any]:
     async with Client(plc.opcua_url) as client:
-        return [await client.get_node(plc.node_id(tag)).read_value() for tag in tags]
+        return [await client.get_node(ua.NodeId.from_string(plc.node_id(tag))).read_value() for tag in tags]
 
 
 async def write(plc: FakePLC, tag: str, value: Any, variant: ua.VariantType) -> None:
     async with Client(plc.opcua_url) as client:
-        await client.get_node(plc.node_id(tag)).write_value(ua.DataValue(ua.Variant(value, variant)))
+        node = client.get_node(ua.NodeId.from_string(plc.node_id(tag)))
+        await node.write_attribute(ua.AttributeIds.Value, ua.DataValue(ua.Variant(value, variant)))
 
 
 def test_values_and_types(plc: FakePLC) -> None:
@@ -47,7 +56,7 @@ def test_browse_path_follows_dotted_names(plc: FakePLC) -> None:
     async def browse() -> float:
         async with Client(plc.opcua_url) as client:
             idx = await client.get_namespace_index("urn:fakeplc")
-            node = await client.nodes.objects.get_child([f"{idx}:test", f"{idx}:Tank", f"{idx}:Level"])
+            node = await client.nodes.objects.get_child(child_path(f"{idx}:test", f"{idx}:Tank", f"{idx}:Level"))
             return float(await node.read_value())
 
     assert run(browse()) == 42.5

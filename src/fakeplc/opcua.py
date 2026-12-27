@@ -72,9 +72,15 @@ class OpcUaServer:
                 if path not in folders:
                     folders[path] = await parent.add_folder(idx, part)
                 parent, parent_path = folders[path], path
-            node_id = ua.NodeId(name, idx)  # type: ignore[arg-type]
+            node_id = ua.NodeId(name, idx)
+            bname = ua.QualifiedName(parts[-1], idx)
             variant = ua.Variant(values[name], VARIANT_TYPES[tag.type])
-            node = await parent.add_variable(node_id, ua.QualifiedName(parts[-1], idx), variant)
+            # asyncua 3 takes an explicit node id only through add_variable_with_id
+            target: Any = parent
+            if hasattr(target, "add_variable_with_id"):
+                node = await target.add_variable_with_id(node_id, bname, variant)
+            else:
+                node = await target.add_variable(node_id, bname, variant)
             if not tag.readonly:
                 await node.set_writable()
             if tag.description:

@@ -159,7 +159,7 @@ def test_string_default_served_on_modbus(string_plc: FakePLC) -> None:
 def test_modbus_string_write_read_back_over_opcua(string_plc: FakePLC) -> None:
     import asyncio
 
-    from asyncua import Client
+    from asyncua import Client, ua
 
     string_plc.reset()
     client = ModbusTcpClient("127.0.0.1", port=string_plc.modbus_port)
@@ -174,7 +174,7 @@ def test_modbus_string_write_read_back_over_opcua(string_plc: FakePLC) -> None:
 
     async def read_name() -> object:
         async with Client(string_plc.opcua_url) as ua_client:
-            return await ua_client.get_node(string_plc.node_id("Recipe.Name")).read_value()
+            return await ua_client.get_node(ua.NodeId.from_string(string_plc.node_id("Recipe.Name"))).read_value()
 
     assert asyncio.run(read_name()) == "ABC"
 
@@ -188,8 +188,8 @@ def test_opcua_string_write_visible_over_modbus(string_plc: FakePLC) -> None:
 
     async def write_name() -> None:
         async with Client(string_plc.opcua_url) as ua_client:
-            node = ua_client.get_node(string_plc.node_id("Recipe.Name"))
-            await node.write_value(ua.DataValue(ua.Variant("Clean", ua.VariantType.String)))
+            node = ua_client.get_node(ua.NodeId.from_string(string_plc.node_id("Recipe.Name")))
+            await node.write_attribute(ua.AttributeIds.Value, ua.DataValue(ua.Variant("Clean", ua.VariantType.String)))
 
     asyncio.run(write_name())
     assert string_plc.get("Recipe.Name") == "Clean"

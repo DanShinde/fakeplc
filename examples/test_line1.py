@@ -7,7 +7,7 @@ SCADA or Django app would: Modbus for commands, OPC UA for values.
 import asyncio
 
 import pytest
-from asyncua import Client
+from asyncua import Client, ua
 from pymodbus.client import ModbusTcpClient
 
 pytestmark = pytest.mark.fakeplc("line1.yaml")
@@ -38,8 +38,8 @@ def set_pump(host: str, port: int, litres_per_minute: float) -> None:
 async def read_dashboard(url: str) -> dict[str, float]:
     async with Client(url) as client:
         idx = await client.get_namespace_index("urn:fakeplc")
-        level = await client.get_node(f"ns={idx};s=Tank.Level").read_value()
-        speed = await client.get_node(f"ns={idx};s=Motor.Speed").read_value()
+        level = await client.get_node(ua.NodeId.from_string(f"ns={idx};s=Tank.Level")).read_value()
+        speed = await client.get_node(ua.NodeId.from_string(f"ns={idx};s=Motor.Speed")).read_value()
         return {"level": level, "speed": speed}
 
 
