@@ -12,8 +12,11 @@ __all__ = [
     "coerce",
     "default_value",
     "from_registers",
+    "from_s7_bytes",
+    "s7_byte_count",
     "string_register_count",
     "to_registers",
+    "to_s7_bytes",
 ]
 
 # name -> (struct format, minimum, maximum); None limits mean a float type
@@ -135,3 +138,32 @@ def from_registers(
         words.reverse()
     raw = b"".join(word.to_bytes(2, "big") for word in words)
     return struct.unpack(">" + fmt, raw)[0]
+
+
+def s7_byte_count(type_: str, length: int = DEFAULT_STRING_LENGTH) -> int:
+    """Bytes a value takes in S7 memory (``bool`` takes one bit of one byte).
+
+    A string uses the S7 ``STRING[n]`` layout: max length, current length,
+    then ``n`` characters.
+    """
+    if type_ == "bool":
+        return 1
+    if type_ == "string":
+        return length + 2
+    return struct.calcsize(_NUMERIC[type_][0])
+
+
+def to_s7_bytes(type_: str, value: Any, length: int = DEFAULT_STRING_LENGTH) -> bytes:
+    """Encode a non-bool value the way an S7 CPU stores it (big endian)."""
+    if type_ == "string":
+        data: bytes = coerce("string", value, length).encode("ascii")
+        return bytes([min(length, 254), len(data)]) + data + bytes(length - len(data))
+    return bytes(struct.pack(">" + _NUMERIC[type_][0], value))
+
+
+def from_s7_bytes(type_: str, data: bytes, length: int = DEFAULT_STRING_LENGTH) -> Any:
+    """Decode a non-bool value from S7 memory."""
+    if type_ == "string":
+        used = min(data[1], length)
+        return data[2 : 2 + used].decode("ascii", errors="replace")
+    return struct.unpack(">" + _NUMERIC[type_][0], data)[0]

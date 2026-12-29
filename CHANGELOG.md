@@ -1,5 +1,24 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- Siemens S7 server (S7comm over ISO-on-TCP). Turn it on with `s7: true` (port 102) and give
+  tags an `s7:` address such as `DB1.DBD0`, `DB1.DBX4.0`, `MW10` or `Q0.1`. Read Var and
+  Write Var on I, Q, M and DB, PDU negotiation, CPU state and identification lists. Tested
+  with python-snap7, node-snap7 and nodes7.
+- EtherNet/IP server that looks like a Logix controller (`enip: true`, port 44818). Tags are
+  read and written by name; dotted names are served as structures, with the tag list and
+  templates, so pycomm3's `LogixDriver` works. Tested with pycomm3 and st-ethernet-ip.
+- Modbus RTU, over TCP (`modbus_rtu: {port: 5021}`) or a serial port
+  (`modbus_rtu: {serial: COM3}`, needs `pip install "fakeplc[serial]"`), using the same
+  register map as Modbus TCP. Tested with modbus-serial and pymodbus.
+- `examples/all-protocols.yaml`, a FUXA how-to in the README, `FakePLC(s7_port=...,
+  enip_port=..., modbus_rtu_port=...)`, the matching `s7_port`, `enip_port` and
+  `modbus_rtu_port` properties, and `--s7-port`, `--enip-port`, `--rtu-port` on `fakeplc serve`.
+  The pytest plugin gives these free ports too. All three are off unless the file turns
+  them on, so existing configs behave as before.
+
 ## 0.1.1 (2026-12-27)
 
 ### Fixed

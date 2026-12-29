@@ -143,3 +143,80 @@ def test_logic_rule_with_string_constant() -> None:
     )
     assert config.logic[0].target == "Recipe.Name"
     assert config.logic[0].expression.names == {"Mode", "Recipe.Name"}
+
+
+def test_new_protocols_are_off_by_default() -> None:
+    config = load_config(base_config())
+    assert not config.s7.enabled and not config.enip.enabled and not config.modbus_rtu.enabled
+
+
+def test_new_protocols_turn_on() -> None:
+    config = load_config(base_config(s7=True, enip={"port": 44819}, modbus_rtu={"port": 5021}))
+    assert config.s7.enabled and config.s7.port == 102
+    assert config.enip.enabled and config.enip.port == 44819
+    assert config.modbus_rtu.enabled and config.modbus_rtu.serial is None
+    assert not load_config(base_config(s7={"enabled": False})).s7.enabled
+
+
+@pytest.mark.parametrize(
+    ("type_", "address", "expected"),
+    [
+        ("real", "DB1.DBD0", "DB1.DBD0"),
+        ("real", "db 1 . dbd 4", "DB1.DBD4"),
+        ("bool", "DB3.DBX2.7", "DB3.DBX2.7"),
+        ("bool", "M0.1", "M0.1"),
+        ("bool", "E1.0", "I1.0"),
+        ("bool", "A0.3", "Q0.3"),
+        ("int", "MW10", "MW10"),
+        ("dint", "QD4", "QD4"),
+        ("uint", "IW2", "IW2"),
+        ("lreal", "DB1.DBB8", "DB1.DBB8"),
+        ("lreal", "DB1.8", "DB1.8"),
+    ],
+)
+def test_s7_addresses(type_: str, address: str, expected: str) -> None:
+    config = load_config({"tags": {"A": {"type": type_, "s7": address}}})
+    assert str(config.tags["A"].s7) == expected
+
+
+@pytest.mark.parametrize(
+    ("tag", "message"),
+    [
+        ({"type": "bool", "s7": "DB1.DBB0"}, "bit address"),
+        ({"type": "real", "s7": "DB1.DBX0.0"}, "byte address"),
+        ({"type": "real", "s7": "DB1.DBW0"}, "2 bytes wide"),
+        ({"type": "bool", "s7": "M0.8"}, "outside 0..7"),
+        ({"type": "int", "s7": "DB0.DBW0"}, "outside 1..65535"),
+        ({"type": "int", "s7": "T5"}, "should look like"),
+        ({"type": "string", "length": 300, "s7": "DB1.DBB0"}, "254"),
+    ],
+)
+def test_bad_s7_addresses(tag: dict[str, Any], message: str) -> None:
+    with pytest.raises(ConfigError, match=message):
+        load_config({"tags": {"A": tag}})
+
+
+def test_s7_overlaps() -> None:
+    ok = {"A": {"type": "bool", "s7": "M0.0"}, "B": {"type": "bool", "s7": "M0.1"}}
+    load_config({"tags": ok})
+    with pytest.raises(ConfigError, match="overlaps"):
+        load_config({"tags": {**ok, "C": {"type": "bool", "s7": "M0.1"}}})
+    with pytest.raises(ConfigError, match="overlaps"):
+        load_config({"tags": {**ok, "C": {"type": "int", "s7": "MW0"}}})
+    with pytest.raises(ConfigError, match="overlaps"):
+        load_config({"tags": {"A": {"type": "real", "s7": "DB1.DBD0"}, "B": {"type": "int", "s7": "DB1.DBW2"}}})
+
+
+@pytest.mark.parametrize(
+    ("section", "message"),
+    [
+        ({"s7": {"pdu_size": 100}}, "pdu_size"),
+        ({"s7": "yes"}, "expected true"),
+        ({"enip": {"bogus": 1}}, "unknown key"),
+        ({"modbus_rtu": {"parity": "x"}}, "parity"),
+        ({"modbus_rtu": {"unit": 0}}, "unit"),
+    ],
+)
+def test_bad_protocol_sections(section: dict[str, Any], message: str) -> None:
+    with pytest.raises(ConfigError, match=message):
+        load_config(base_config(**section))

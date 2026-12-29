@@ -18,10 +18,24 @@ from .types import (
     TYPES,
     coerce,
     default_value,
+    s7_byte_count,
     string_register_count,
 )
 
-__all__ = ["ConfigError", "ModbusAddress", "ModbusSpec", "OpcUaSpec", "PLCConfig", "Rule", "TagSpec", "load_config"]
+__all__ = [
+    "ConfigError",
+    "EnipSpec",
+    "ModbusAddress",
+    "ModbusRtuSpec",
+    "ModbusSpec",
+    "OpcUaSpec",
+    "PLCConfig",
+    "Rule",
+    "S7Address",
+    "S7Spec",
+    "TagSpec",
+    "load_config",
+]
 
 _TAG_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*$")
 _RULE = re.compile(r"^\s*([A-Za-z_][A-Za-z0-9_.]*)\s*=(?!=)\s*(.+?)\s*$", re.S)
@@ -40,8 +54,12 @@ _TABLE_ALIASES = {
     "ir": "input",
     "input_register": "input",
 }
-_TOP_KEYS = {"plc", "scan_ms", "autoscan", "seed", "opcua", "modbus", "tags", "logic"}
-_TAG_KEYS = {"type", "value", "modbus", "readonly", "sim", "unit", "description", "length"}
+_TOP_KEYS = {"plc", "scan_ms", "autoscan", "seed", "opcua", "modbus", "modbus_rtu", "s7", "enip", "tags", "logic"}
+_TAG_KEYS = {"type", "value", "modbus", "s7", "readonly", "sim", "unit", "description", "length"}
+_S7_AREAS = {"I": "I", "E": "I", "Q": "Q", "A": "Q", "M": "M"}
+_S7_DB = re.compile(r"^DB(\d+)\.(?:DB([XBWD]))?(\d+)(?:\.(\d+))?$")
+_S7_AREA = re.compile(r"^([IEQAM])([XBWD]?)(\d+)(?:\.(\d+))?$")
+_S7_WIDTH = {"B": 1, "W": 2, "D": 4}
 
 
 class ConfigError(ValueError):
@@ -57,12 +75,31 @@ class ModbusAddress:
         return f"{self.table} {self.address}"
 
 
+@dataclass(frozen=True)
+class S7Address:
+    """Where a tag lives in S7 memory: area ``I``, ``Q``, ``M`` or ``DB``."""
+
+    area: str
+    db: int
+    byte: int
+    bit: int | None = None
+    width: str = ""
+
+    def __str__(self) -> str:
+        bit = "" if self.bit is None else f".{self.bit}"
+        if self.area == "DB":
+            letter = "X" if self.bit is not None else self.width
+            return f"DB{self.db}.DB{letter}{self.byte}{bit}" if letter else f"DB{self.db}.{self.byte}{bit}"
+        return f"{self.area}{self.width}{self.byte}{bit}"
+
+
 @dataclass
 class TagSpec:
     name: str
     type: str
     value: Any
     modbus: ModbusAddress | None = None
+    s7: S7Address | None = None
     readonly: bool = False
     sim: Expression | None = None
     unit: str | None = None
@@ -105,6 +142,37 @@ class ModbusSpec:
 
 
 @dataclass
+class ModbusRtuSpec:
+    """Modbus RTU frames, served over TCP ("RTU over TCP") or a serial port."""
+
+    enabled: bool = False
+    host: str = "127.0.0.1"
+    port: int = 5021
+    serial: str | None = None
+    baudrate: int = 9600
+    parity: str = "N"
+    stopbits: int = 1
+    bytesize: int = 8
+    unit: int = 1
+
+
+@dataclass
+class S7Spec:
+    enabled: bool = False
+    host: str = "127.0.0.1"
+    port: int = 102
+    pdu_size: int = 960
+
+
+@dataclass
+class EnipSpec:
+    enabled: bool = False
+    host: str = "127.0.0.1"
+    port: int = 44818
+    product_name: str = "fakeplc"
+
+
+@dataclass
 class PLCConfig:
     name: str = "plc"
     scan_ms: int = 100
@@ -112,6 +180,9 @@ class PLCConfig:
     seed: int = 0
     opcua: OpcUaSpec = field(default_factory=OpcUaSpec)
     modbus: ModbusSpec = field(default_factory=ModbusSpec)
+    modbus_rtu: ModbusRtuSpec = field(default_factory=ModbusRtuSpec)
+    s7: S7Spec = field(default_factory=S7Spec)
+    enip: EnipSpec = field(default_factory=EnipSpec)
     tags: dict[str, TagSpec] = field(default_factory=dict)
     logic: list[Rule] = field(default_factory=list)
     source: Path | None = None
@@ -149,6 +220,47 @@ def _parse_address(where: str, raw: Any) -> ModbusAddress:
     return ModbusAddress(table, address)
 
 
+def _parse_s7(where: str, raw: Any, type_: str, length: int) -> S7Address:
+    text = str(raw).upper().replace(" ", "")
+    example = "'DB1.DBD0', 'DB1.DBX4.0', 'MW10', 'M0.1', 'I0.0' or 'QW2'"
+    match = _S7_DB.match(text)
+    if match:
+        db_text, width, byte_text, bit_text = match.groups()
+        area, db = "DB", int(db_text)
+        if db < 1 or db > 65535:
+            raise _fail(where, f"S7 data block number {db} is outside 1..65535")
+    else:
+        match = _S7_AREA.match(text)
+        if not match:
+            raise _fail(where, f"S7 address {raw!r} should look like {example}")
+        area_text, width, byte_text, bit_text = match.groups()
+        area, db = _S7_AREAS[area_text], 0
+    byte = int(byte_text)
+    bit = None if bit_text is None else int(bit_text)
+    if width == "X" and bit is None:
+        raise _fail(where, f"S7 address {raw!r} needs a bit number, e.g. DB1.DBX0.0")
+    if type_ == "bool":
+        if bit is None:
+            raise _fail(where, "bool tags need an S7 bit address such as DB1.DBX0.0 or M0.1")
+        if width not in ("", "X"):
+            raise _fail(where, f"bool tags need a bit address, not {raw!r}")
+        if not 0 <= bit <= 7:
+            raise _fail(where, f"S7 bit number {bit} is outside 0..7")
+    else:
+        if bit is not None:
+            raise _fail(where, f"{type_} tags take a byte address, not the bit address {raw!r}")
+        size = s7_byte_count(type_, length)
+        if width and _S7_WIDTH[width] != size and not (width == "B" and type_ in ("lreal", "string")):
+            raise _fail(where, f"{raw!r} is {_S7_WIDTH[width]} bytes wide but a {type_} takes {size}")
+        if type_ == "string" and length > 254:
+            raise _fail(where, "S7 strings hold at most 254 characters")
+        if byte + size > 65536:
+            raise _fail(where, "runs past S7 byte 65535")
+    if byte > 65535:
+        raise _fail(where, f"S7 byte offset {byte} is outside 0..65535")
+    return S7Address(area, db, byte, bit, "" if width == "X" else width)
+
+
 def _parse_tag(name: str, raw: Any) -> tuple[TagSpec, bool]:
     """Parse one tag; the flag says whether readonly was left to its default."""
     where = f"tag {name!r}"
@@ -184,6 +296,7 @@ def _parse_tag(name: str, raw: Any) -> tuple[TagSpec, bool]:
                 where,
                 "string tags on Modbus need an explicit length, e.g. {type: string, length: 20, modbus: holding 10}",
             )
+    s7 = _parse_s7(where, raw["s7"], type_, length) if raw.get("s7") is not None else None
     try:
         value = coerce(type_, raw["value"], length) if "value" in raw else default_value(type_)
     except (TypeError, ValueError) as exc:
@@ -202,6 +315,7 @@ def _parse_tag(name: str, raw: Any) -> tuple[TagSpec, bool]:
         type=type_,
         value=value,
         modbus=modbus,
+        s7=s7,
         readonly=bool(readonly),
         sim=sim,
         unit=None if raw.get("unit") is None else str(raw["unit"]),
@@ -234,6 +348,57 @@ def _parse_section(name: str, raw: Any, allowed: set[str]) -> dict[str, Any]:
     return raw
 
 
+def _parse_extra_section(name: str, raw: Any, allowed: set[str]) -> dict[str, Any] | None:
+    """A protocol that is off unless the file turns it on: ``s7: true`` or ``s7: {port: 1102}``."""
+    if raw is None or raw is False:
+        return None
+    if raw is True:
+        return {}
+    if not isinstance(raw, dict):
+        raise _fail(name, "expected true, false or a mapping such as {port: 0}")
+    unknown = set(raw) - allowed
+    if unknown:
+        raise _fail(name, f"unknown key {sorted(unknown)[0]!r}")
+    if raw.get("enabled", True) is False:
+        return None
+    return raw
+
+
+def _int_option(where: str, raw: Any, low: int, high: int) -> int:
+    if isinstance(raw, bool) or not isinstance(raw, int) or not low <= raw <= high:
+        raise _fail(where, f"must be a whole number from {low} to {high}, not {raw!r}")
+    return raw
+
+
+def _parse_rtu(config: PLCConfig, raw: Any) -> None:
+    section = _parse_extra_section(
+        "modbus_rtu",
+        raw,
+        {"enabled", "host", "port", "serial", "baudrate", "parity", "stopbits", "bytesize", "unit"},
+    )
+    if section is None:
+        return
+    spec = config.modbus_rtu
+    spec.enabled = True
+    spec.host = str(section.get("host", spec.host))
+    if "port" in section:
+        spec.port = _int_option("modbus_rtu: port", section["port"], 0, 65535)
+    if section.get("serial") is not None:
+        spec.serial = str(section["serial"])
+    if "baudrate" in section:
+        spec.baudrate = _int_option("modbus_rtu: baudrate", section["baudrate"], 50, 4_000_000)
+    parity = str(section.get("parity", "N")).upper()[:1]
+    if parity not in ("N", "E", "O"):
+        raise ConfigError("modbus_rtu: parity must be N, E or O")
+    spec.parity = parity
+    if "stopbits" in section:
+        spec.stopbits = _int_option("modbus_rtu: stopbits", section["stopbits"], 1, 2)
+    if "bytesize" in section:
+        spec.bytesize = _int_option("modbus_rtu: bytesize", section["bytesize"], 7, 8)
+    if "unit" in section:
+        spec.unit = _int_option("modbus_rtu: unit", section["unit"], 1, 247)
+
+
 def _check_overlaps(tags: dict[str, TagSpec]) -> None:
     used: dict[tuple[str, int], str] = {}
     for spec in tags.values():
@@ -247,6 +412,21 @@ def _check_overlaps(tags: dict[str, TagSpec]) -> None:
             if other is not None:
                 raise _fail(f"tag {spec.name!r}", f"overlaps tag {other!r} at {key[0]} {key[1]}")
             used[key] = spec.name
+    s7_used: dict[tuple[str, int, int, int | None], str] = {}
+    for spec in tags.values():
+        if spec.s7 is None:
+            continue
+        a = spec.s7
+        if a.bit is not None:
+            keys = [(a.area, a.db, a.byte, a.bit), (a.area, a.db, a.byte, None)]
+        else:
+            keys = [(a.area, a.db, a.byte + i, None) for i in range(s7_byte_count(spec.type, spec.length))]
+        for s7key in keys:
+            other = s7_used.get(s7key)
+            if other is not None and not (s7key[3] is None and a.bit is not None and tags[other].type == "bool"):
+                raise _fail(f"tag {spec.name!r}", f"overlaps tag {other!r} at S7 {tags[other].s7}")
+        for s7key in keys:
+            s7_used.setdefault(s7key, spec.name)
 
 
 def _check_prefixes(tags: dict[str, TagSpec]) -> None:
@@ -294,6 +474,25 @@ def parse_config(data: dict[str, Any], source: Path | None = None) -> PLCConfig:
     if unmapped not in ("error", "zero"):
         raise ConfigError("modbus: unmapped must be error or zero")
     config.modbus.unmapped = unmapped
+
+    _parse_rtu(config, data.get("modbus_rtu"))
+
+    s7 = _parse_extra_section("s7", data.get("s7"), {"enabled", "host", "port", "pdu_size"})
+    if s7 is not None:
+        config.s7.enabled = True
+        config.s7.host = str(s7.get("host", config.s7.host))
+        if "port" in s7:
+            config.s7.port = _int_option("s7: port", s7["port"], 0, 65535)
+        if "pdu_size" in s7:
+            config.s7.pdu_size = _int_option("s7: pdu_size", s7["pdu_size"], 240, 960)
+
+    enip = _parse_extra_section("enip", data.get("enip"), {"enabled", "host", "port", "product_name"})
+    if enip is not None:
+        config.enip.enabled = True
+        config.enip.host = str(enip.get("host", config.enip.host))
+        if "port" in enip:
+            config.enip.port = _int_option("enip: port", enip["port"], 0, 65535)
+        config.enip.product_name = str(enip.get("product_name", config.enip.product_name))[:32]
 
     raw_tags = data.get("tags")
     if not isinstance(raw_tags, dict) or not raw_tags:

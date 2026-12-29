@@ -17,7 +17,8 @@ __all__ = ["main"]
 
 
 def _table(config: PLCConfig) -> str:
-    rows = [("TAG", "TYPE", "MODBUS", "ACCESS", "START", "SOURCE")]
+    show_s7 = any(spec.s7 is not None for spec in config.tags.values())
+    rows: list[tuple[str, ...]] = [("TAG", "TYPE", "MODBUS", "S7", "ACCESS", "START", "SOURCE")]
     driven = {rule.target for rule in config.logic}
     for name, spec in config.tags.items():
         if spec.sim is not None:
@@ -31,11 +32,14 @@ def _table(config: PLCConfig) -> str:
                 name,
                 spec.type,
                 str(spec.modbus) if spec.modbus else "-",
+                str(spec.s7) if spec.s7 else "-",
                 "read" if spec.readonly else "read/write",
                 repr(spec.value),
                 origin,
             )
         )
+    if not show_s7:
+        rows = [row[:3] + row[4:] for row in rows]
     widths = [max(len(row[i]) for row in rows) for i in range(len(rows[0]) - 1)]
     lines = []
     for row in rows:
@@ -64,7 +68,17 @@ def _serve(args: argparse.Namespace) -> int:
         opcua_port=args.opcua_port,
         modbus_port=args.modbus_port,
         autoscan=False if args.no_scan else None,
+        s7_port=args.s7_port,
+        enip_port=args.enip_port,
+        modbus_rtu_port=args.rtu_port,
     )
+    if args.s7_port is not None:
+        plc.config.s7.enabled = True
+    if args.enip_port is not None:
+        plc.config.enip.enabled = True
+    if args.rtu_port is not None:
+        plc.config.modbus_rtu.enabled = True
+        plc.config.modbus_rtu.serial = None
     if args.no_opcua:
         plc.config.opcua.enabled = False
     if args.no_modbus:
@@ -76,6 +90,15 @@ def _serve(args: argparse.Namespace) -> int:
         print(f"  OPC UA      {plc.opcua_url}   node ids ns={plc.opcua_namespace_index};s=<tag>")
     if cfg.modbus.enabled:
         print(f"  Modbus TCP  {plc.modbus_host}:{plc.modbus_port}   word order {cfg.modbus.word_order}")
+    rtu = cfg.modbus_rtu
+    if rtu.enabled and rtu.serial:
+        print(f"  Modbus RTU  {rtu.serial} {rtu.baudrate} {rtu.bytesize}{rtu.parity}{rtu.stopbits}   unit {rtu.unit}")
+    elif rtu.enabled:
+        print(f"  Modbus RTU  {rtu.host}:{plc.modbus_rtu_port} (RTU over TCP)   unit {rtu.unit}")
+    if cfg.s7.enabled:
+        print(f"  S7          {cfg.s7.host}:{plc.s7_port}   any rack/slot")
+    if cfg.enip.enabled:
+        print(f"  EtherNet/IP {cfg.enip.host}:{plc.enip_port}   Logix tags by name")
     scan = f"every {cfg.scan_ms} ms" if cfg.autoscan else "off (--no-scan)"
     print(f"  Scan        {scan}")
     print()
@@ -92,7 +115,8 @@ def _serve(args: argparse.Namespace) -> int:
             journal = plc.journal()
             for write in journal[last:]:
                 print(
-                    f"{write.timestamp:%H:%M:%S.%f}"[:-3] + f"  {write.protocol:<6} wrote {write.tag} = {write.value!r}"
+                    f"{write.timestamp:%H:%M:%S.%f}"[:-3]
+                    + f"  {write.protocol:<10} wrote {write.tag} = {write.value!r}"
                 )
                 sys.stdout.flush()
             last = len(journal)
@@ -104,7 +128,9 @@ def _serve(args: argparse.Namespace) -> int:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="fakeplc", description="A fake PLC over OPC UA and Modbus TCP.")
+    parser = argparse.ArgumentParser(
+        prog="fakeplc", description="A fake PLC over OPC UA, Modbus TCP/RTU, Siemens S7 and EtherNet/IP."
+    )
     parser.add_argument("--version", action="version", version=f"fakeplc {__version__}")
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -113,6 +139,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     serve.add_argument("--host", help="address to listen on (default from the file, else 127.0.0.1)")
     serve.add_argument("--opcua-port", type=int, help="OPC UA port, 0 for a free one")
     serve.add_argument("--modbus-port", type=int, help="Modbus TCP port, 0 for a free one")
+    serve.add_argument("--s7-port", type=int, help="serve S7 on this port (default 102 when the file turns S7 on)")
+    serve.add_argument("--enip-port", type=int, help="serve EtherNet/IP on this port (usually 44818)")
+    serve.add_argument("--rtu-port", type=int, help="serve Modbus RTU over TCP on this port")
     serve.add_argument("--no-opcua", action="store_true", help="do not start OPC UA")
     serve.add_argument("--no-modbus", action="store_true", help="do not start Modbus TCP")
     serve.add_argument("--no-scan", action="store_true", help="do not run scans (values only change by writes)")

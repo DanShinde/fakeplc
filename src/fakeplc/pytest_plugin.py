@@ -69,7 +69,7 @@ def _resolve(source: Any, base: Path, rootdir: Path) -> Any:
 def _start(source: Any, autoscan: bool, keep_ports: bool) -> FakePLC:
     kwargs: dict[str, Any] = {"autoscan": autoscan}
     if not keep_ports:
-        kwargs.update(opcua_port=0, modbus_port=0)
+        kwargs.update(opcua_port=0, modbus_port=0, s7_port=0, enip_port=0, modbus_rtu_port=0)
     return FakePLC(source, **kwargs).start()
 
 
@@ -121,6 +121,9 @@ def fake_plc_factory() -> Iterator[Callable[..., FakePLC]]:
         kwargs.setdefault("autoscan", False)
         kwargs.setdefault("opcua_port", 0)
         kwargs.setdefault("modbus_port", 0)
+        kwargs.setdefault("s7_port", 0)
+        kwargs.setdefault("enip_port", 0)
+        kwargs.setdefault("modbus_rtu_port", 0)
         plc = FakePLC(config, **kwargs).start()
         started.append(plc)
         return plc
