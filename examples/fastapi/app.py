@@ -14,7 +14,7 @@ import asyncio
 import os
 from typing import Any
 
-from asyncua import Client
+from asyncua import Client, ua
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
 from pymodbus.client import ModbusTcpClient
@@ -43,7 +43,7 @@ class PumpCommand(BaseModel):
 async def _read_tank_level() -> float:
     async with Client(settings.opcua_url) as client:
         index = await client.get_namespace_index("urn:fakeplc")
-        value: Any = await client.get_node(f"ns={index};s={TANK_LEVEL_NODE}").read_value()
+        value: Any = await client.get_node(ua.NodeId.from_string(f"ns={index};s={TANK_LEVEL_NODE}")).read_value()
         return float(value)
 
 
