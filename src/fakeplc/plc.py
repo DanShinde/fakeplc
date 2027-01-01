@@ -33,7 +33,7 @@ def _free_port(host: str) -> int:
 
 
 class FakePLC:
-    """A simulated PLC that serves one tag table over OPC UA and Modbus TCP.
+    """A simulated PLC that serves one tag table over OPC UA, Modbus, S7 and EtherNet/IP.
 
     ``config`` is a path to a YAML file, a YAML string, a dict, or a
     :class:`~fakeplc.config.PLCConfig`. The servers run on a background
@@ -53,6 +53,9 @@ class FakePLC:
         opcua_port: int | None = None,
         modbus_port: int | None = None,
         host: str | None = None,
+        s7_port: int | None = None,
+        enip_port: int | None = None,
+        modbus_rtu_port: int | None = None,
     ) -> None:
         self.config = load_config(config)
         if autoscan is not None:
@@ -61,9 +64,16 @@ class FakePLC:
             self.config.opcua.port = opcua_port
         if modbus_port is not None:
             self.config.modbus.port = modbus_port
+        if s7_port is not None:
+            self.config.s7.port = s7_port
+        if enip_port is not None:
+            self.config.enip.port = enip_port
+        if modbus_rtu_port is not None:
+            self.config.modbus_rtu.port = modbus_rtu_port
         if host is not None:
-            self.config.opcua.host = host
-            self.config.modbus.host = host
+            cfg = self.config
+            for spec in (cfg.opcua, cfg.modbus, cfg.s7, cfg.enip, cfg.modbus_rtu):
+                spec.host = host
         self.table = TagTable(self.config)
         self._rng = random.Random(self.config.seed)
         self._loop: asyncio.AbstractEventLoop | None = None
@@ -71,6 +81,7 @@ class FakePLC:
         self._scan_task: asyncio.Task[None] | None = None
         self._opcua: Any = None
         self._modbus: ModbusServer | None = None
+        self._extra: dict[str, Any] = {}
         self._scan_lock: asyncio.Lock | None = None
         self.running = False
 
@@ -143,20 +154,34 @@ class FakePLC:
     async def _astart(self) -> None:
         self._scan_lock = asyncio.Lock()
         cfg = self.config
-        if cfg.modbus.enabled:
-            self._modbus = ModbusServer(self.table, cfg.modbus, on_change=self._flush)
-            await self._modbus.start()
-        if cfg.opcua.enabled:
-            from .opcua import OpcUaServer
+        try:
+            if cfg.modbus.enabled:
+                self._modbus = ModbusServer(self.table, cfg.modbus, on_change=self._flush)
+                await self._modbus.start()
+            if cfg.modbus_rtu.enabled:
+                from .modbus_rtu import ModbusRtuServer
 
-            port = cfg.opcua.port or _free_port(cfg.opcua.host)
-            self._opcua = OpcUaServer(self.table, cfg.opcua, cfg.name)
-            try:
+                self._extra["modbus_rtu"] = ModbusRtuServer(self.table, cfg.modbus, cfg.modbus_rtu, self._flush)
+                await self._extra["modbus_rtu"].start()
+            if cfg.s7.enabled:
+                from .s7 import S7Server
+
+                self._extra["s7"] = S7Server(self.table, cfg.s7, on_change=self._flush, plc_name=cfg.name)
+                await self._extra["s7"].start()
+            if cfg.enip.enabled:
+                from .enip import EnipServer
+
+                self._extra["enip"] = EnipServer(self.table, cfg.enip, cfg.name, on_change=self._flush)
+                await self._extra["enip"].start()
+            if cfg.opcua.enabled:
+                from .opcua import OpcUaServer
+
+                port = cfg.opcua.port or _free_port(cfg.opcua.host)
+                self._opcua = OpcUaServer(self.table, cfg.opcua, cfg.name)
                 await self._opcua.start(port)
-            except BaseException:
-                if self._modbus is not None:
-                    await self._modbus.stop()
-                raise
+        except BaseException:
+            await self._stop_servers()
+            raise
         self.table.take_dirty()
         if cfg.autoscan:
             self._scan_task = asyncio.get_running_loop().create_task(self._autoscan())
@@ -167,9 +192,15 @@ class FakePLC:
             with contextlib.suppress(asyncio.CancelledError):
                 await self._scan_task
             self._scan_task = None
+        await self._stop_servers()
+
+    async def _stop_servers(self) -> None:
         if self._modbus is not None:
             await self._modbus.stop()
             self._modbus = None
+        for server in self._extra.values():
+            await server.stop()
+        self._extra.clear()
         if self._opcua is not None:
             await self._opcua.stop()
             self._opcua = None
@@ -272,6 +303,27 @@ class FakePLC:
         if self._modbus is None:
             raise RuntimeError("Modbus is not running")
         return self._modbus.port
+
+    def _extra_port(self, key: str, label: str) -> int:
+        server = self._extra.get(key)
+        if server is None:
+            raise RuntimeError(f"{label} is not running")
+        return int(server.port)
+
+    @property
+    def s7_port(self) -> int:
+        """TCP port of the S7 server (102 unless the file or a test chose another)."""
+        return self._extra_port("s7", "S7")
+
+    @property
+    def enip_port(self) -> int:
+        """TCP port of the EtherNet/IP server (44818 by default)."""
+        return self._extra_port("enip", "EtherNet/IP")
+
+    @property
+    def modbus_rtu_port(self) -> int:
+        """TCP port of the Modbus RTU over TCP server (not used with a serial port)."""
+        return self._extra_port("modbus_rtu", "Modbus RTU over TCP")
 
     def get(self, tag: str) -> Any:
         """Current value of a tag."""

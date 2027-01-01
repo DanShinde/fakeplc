@@ -1,4 +1,4 @@
-"""A fake PLC for your test suite: one YAML file, OPC UA and Modbus TCP."""
+"""A fake PLC for your test suite: one YAML file, OPC UA, Modbus TCP/RTU, S7 and EtherNet/IP."""
 
 from .config import ConfigError, PLCConfig, load_config
 from .expr import ExpressionError

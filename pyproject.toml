@@ -5,13 +5,13 @@ build-backend = "hatchling.build"
 [project]
 name = "fakeplc"
 dynamic = ["version"]
-description = "A fake PLC for your test suite: one YAML file, OPC UA and Modbus TCP, with a pytest plugin."
+description = "A fake PLC for your test suite: one YAML file, OPC UA, Modbus TCP/RTU, Siemens S7 and EtherNet/IP, with a pytest plugin."
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
 requires-python = ">=3.10"
 authors = [{ name = "DanShinde" }]
-keywords = ["plc", "opc-ua", "opcua", "modbus", "modbus-tcp", "simulator", "pytest", "testing", "scada", "industrial-automation"]
+keywords = ["plc", "opc-ua", "opcua", "modbus", "modbus-tcp", "modbus-rtu", "s7", "siemens", "snap7", "ethernet-ip", "logix", "simulator", "pytest", "testing", "scada", "industrial-automation"]
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Framework :: Pytest",
@@ -36,7 +36,8 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-test = ["pytest>=8", "pymodbus>=3.6"]
+serial = ["pyserial>=3.5"]
+test = ["pytest>=8", "pymodbus>=3.6", "python-snap7>=3", "pycomm3>=1.2", "pyserial>=3.5"]
 
 [project.urls]
 Homepage = "https://github.com/DanShinde/fakeplc"

@@ -40,8 +40,10 @@ class ModbusServer:
         table: TagTable,
         spec: ModbusSpec,
         on_change: Callable[[], Awaitable[None]] | None = None,
+        protocol: str = "modbus",
     ) -> None:
         self.table = table
+        self.protocol = protocol
         self.spec = spec
         self.on_change = on_change
         self._server: asyncio.base_events.Server | None = None
@@ -80,7 +82,7 @@ class ModbusServer:
                 pdu = await reader.readexactly(length - 1)
                 if protocol != 0:
                     continue
-                response = await self._process(pdu)
+                response = await self.process(pdu)
                 writer.write(struct.pack(">HHHB", transaction, 0, len(response) + 1, unit) + response)
                 await writer.drain()
         except (asyncio.IncompleteReadError, ConnectionError):
@@ -89,7 +91,8 @@ class ModbusServer:
             self._clients.discard(writer)
             writer.close()
 
-    async def _process(self, pdu: bytes) -> bytes:
+    async def process(self, pdu: bytes) -> bytes:
+        """Answer one request PDU (function code and data); also used by Modbus RTU."""
         function = pdu[0]
         try:
             response, changed = self._dispatch(function, pdu[1:])
@@ -195,4 +198,4 @@ class ModbusServer:
             for offset, word in words.items():
                 registers[offset] = word
             new_values[name] = from_registers(tag.type, registers, self.spec.word_order, tag.length)
-        self.table.set_many(new_values, protocol="modbus")
+        self.table.set_many(new_values, protocol=self.protocol)

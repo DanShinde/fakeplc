@@ -7,14 +7,15 @@ WORKDIR /app
 # Install the package before copying the rest so dependency layers stay cached.
 COPY pyproject.toml README.md LICENSE ./
 COPY src ./src
-RUN pip install --no-cache-dir .
+RUN pip install --no-cache-dir ".[serial]"
 
 COPY examples ./examples
 
-# 4840 = OPC UA, 5020 = Modbus TCP.
-EXPOSE 4840 5020
+# 4840 = OPC UA, 5020 = Modbus TCP, 5021 = Modbus RTU over TCP, 102 = S7, 44818 = EtherNet/IP.
+# The last three are only served when the YAML file turns them on.
+EXPOSE 4840 5020 5021 102 44818
 
-# Run as non-root: both ports are above 1024, so nothing else changes.
+# Run as non-root. Docker lets containers bind ports below 1024 (S7's 102) without root.
 RUN useradd --create-home --uid 1000 plc
 USER plc
 

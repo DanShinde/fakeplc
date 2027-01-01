@@ -6,7 +6,8 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
 **A fake PLC for your test suite.** One YAML file gives you a PLC that speaks
-**OPC UA** and **Modbus TCP** at the same time, plus a pytest plugin, so code
+**OPC UA** and **Modbus TCP** at the same time (and, if you turn them on, **Modbus RTU**,
+**Siemens S7** and **EtherNet/IP**), plus a pytest plugin, so code
 that talks to PLCs (SCADA, HMIs, Django and FastAPI dashboards, gateways, data
 loggers) can be tested in CI without hardware.
 
@@ -26,9 +27,9 @@ def test_start_button_starts_the_motor(fake_plc):
 
 ## Why fakeplc
 
-- **One tag, two protocols.** `Tank.Level` is OPC UA node `ns=2;s=Tank.Level`
-  *and* holding registers 0 to 1. Write it over Modbus, read it over OPC UA, as on
-  a real PLC.
+- **One tag, every protocol.** `Tank.Level` is OPC UA node `ns=2;s=Tank.Level`,
+  holding registers 0 to 1, `DB1.DBD6` over S7 and the Logix tag `Tank.Level` over
+  EtherNet/IP. Write it one way, read it another, as on a real PLC.
 - **Assert what your app did.** Every client write is recorded with tag, value
   and protocol: `fake_plc.writes("Pump.Setpoint") == [12.5]`.
 - **No flaky sleeps.** Simulated signals and logic run on PLC scans. Tests call
@@ -46,7 +47,8 @@ pip install fakeplc
 ```
 
 Python 3.10 or newer. OPC UA comes from [asyncua](https://github.com/FreeOpcUa/opcua-asyncio);
-the Modbus TCP server is built in and has no extra dependencies.
+the Modbus, S7 and EtherNet/IP servers are built in and need nothing else. Modbus RTU on a
+real serial port needs pyserial: `pip install "fakeplc[serial]"`.
 
 ## Docker
 
@@ -60,6 +62,10 @@ $ docker run --rm -p 4840:4840 -p 5020:5020 ghcr.io/danshinde/fakeplc
 
 $ docker run --rm -p 4840:4840 -p 5020:5020 -v "$PWD/plc.yaml:/plc.yaml" \
     ghcr.io/danshinde/fakeplc serve /plc.yaml --host 0.0.0.0
+
+$ docker run --rm -p 4840:4840 -p 5020:5020 -p 5021:5021 -p 102:102 -p 44818:44818 \
+    ghcr.io/danshinde/fakeplc serve /app/examples/all-protocols.yaml --host 0.0.0.0
+# every protocol, including S7 on port 102 (fine inside a container)
 ```
 
 The image is built from `python:3.13-slim` and installs the package from the checkout at build time (`pip install .` in the Dockerfile — not `pip install fakeplc` at runtime), with `ENTRYPOINT ["fakeplc"]`,
@@ -167,6 +173,7 @@ app whose `GET /tank` reads `Tank.Level` over OPC UA and whose `POST /pump` writ
 | `await wait_for_async(...)` | The same for async tests |
 | `reset()` | Start values back, journal cleared, simulated time to zero |
 | `opcua_url`, `node_id(tag)`, `modbus_host`, `modbus_port` | Where to connect |
+| `s7_port`, `enip_port`, `modbus_rtu_port` | Same for the other protocols, when they are on |
 
 `FakePLC` also works outside pytest:
 
@@ -189,6 +196,10 @@ with FakePLC("line1.yaml", autoscan=False) as plc:
 | `modbus.port` / `host` | `5020` / `127.0.0.1` | `port: false` turns Modbus off |
 | `modbus.word_order` | `big` | `big` = high word first (AB CD), `little` = CD AB |
 | `modbus.unmapped` | `error` | Reads of unmapped addresses: `error` (exception 02) or `zero` |
+| `modbus_rtu` | off | `true` or `{port: 5021}` for RTU frames over TCP, `{serial: COM3}` for a serial port |
+| `modbus_rtu.unit` / `baudrate` / `parity` / `stopbits` / `bytesize` | `1` / `9600` / `N` / `1` / `8` | Serial settings; parity `N`, `E` or `O` |
+| `s7` | off | `true` or `{port: 102, host: ..., pdu_size: 960}` |
+| `enip` | off | `true` or `{port: 44818, host: ..., product_name: fakeplc}` |
 
 **Tags.** Names are dotted (`Area.Machine.Signal`); the dots become OPC UA
 folders. Each tag has:
@@ -197,6 +208,7 @@ folders. Each tag has:
 | --- | --- |
 | `type` | `bool`, `int` (16 bit), `uint`, `dint` (32 bit), `udint`, `real` (float32), `lreal` (float64), `string` |
 | `modbus` | `coil N`, `discrete N`, `holding N`, `input N` (0-based); 32-bit types take 2 registers, `lreal` 4, a string `ceil(length / 2)` |
+| `s7` | `DB1.DBD0`, `DB1.DBW4`, `DB1.DBX6.0`, `MW10`, `M0.1`, `I0.0` (or `E0.0`), `QD4` (or `AD4`); `lreal` and `string` use `DB1.DBB8` or `DB1.8` |
 | `value` | Start value |
 | `length` | String tags: max characters (default 32, required on Modbus). Over Modbus a string takes `ceil(length / 2)` registers, two ASCII bytes per register, NUL padded |
 | `readonly` | Default: true for discrete inputs, input registers and tags driven by `sim` or `logic` |
@@ -228,6 +240,65 @@ that touches an unmapped or read-only address is rejected with exception 02 and
 changes nothing, even when it spans several tags. Writing one half of a 32-bit
 value with function 6 updates that half.
 
+## Modbus RTU
+
+Same register map as Modbus TCP, in RTU frames with a CRC. With `modbus_rtu: {port: 5021}`
+the frames go over TCP, which is what FUXA calls the "Telnet" connection option and what
+serial-to-Ethernet converters do. With `modbus_rtu: {serial: COM3}` (or `/dev/ttyUSB0`) it
+listens on a real port; for a test on one machine, pair two virtual ports with com0com on
+Windows or `socat -d -d pty,raw,echo=0 pty,raw,echo=0` on Linux and macOS.
+
+Only the configured unit id is answered. Unit 0 is a broadcast: writes are applied and
+nothing is sent back. Frames with a bad CRC are dropped. Writes show up in the journal
+with protocol `modbus_rtu`.
+
+## S7 details
+
+A Siemens S7 server (S7comm over ISO-on-TCP) for Snap7, python-snap7, nodes7 and the
+like. Any rack and slot connect. It does PDU size negotiation, Read Var and Write Var on
+the I, Q, M and DB areas (one or many items per request), and the CPU state and
+identification lists that `get_cpu_state()` and `get_cpu_info()` read. Values are big
+endian, as on the CPU; strings use the S7 `STRING[n]` layout (max length, current length,
+then the characters).
+
+Memory works like memory: bytes no tag covers read as zero and keep what a client
+writes to them. A data block exists once a tag lives in it; reading another block gives
+"object does not exist". A write to a read-only tag is refused with "access denied".
+Journal protocol: `s7`.
+
+Port 102 is below 1024, so on Linux and macOS run as root, in Docker, or pick another
+port (`s7: {port: 1102}` or `--s7-port`) if your client can connect to one.
+
+## EtherNet/IP details
+
+Looks like a Logix controller to pycomm3, st-ethernet-ip and similar clients. Every tag
+can be read and written by name, over unconnected messaging or a Forward Open
+connection: Read Tag, Write Tag, both fragmented forms, Read Modify Write and Multiple
+Service Packet. Types map to BOOL, INT, UINT, DINT, UDINT, REAL, LREAL and STRING.
+
+Dotted names become structures, like UDTs on a real controller: `Motor.Speed` is the
+member `Speed` of the tag `Motor`, and reading `Motor` gives the whole structure. The tag
+list and the structure templates are served too, so pycomm3's `LogixDriver` uploads them
+on connect and just works. ListIdentity is answered on TCP and UDP. Journal protocol: `enip`.
+
+## Using it with FUXA
+
+[examples/all-protocols.yaml](examples/all-protocols.yaml) turns everything on. In FUXA
+add a device per protocol and point it at the machine running `fakeplc serve`:
+
+| FUXA device | Settings |
+| --- | --- |
+| OPCUA | `opc.tcp://host:4840`, browse the tags |
+| ModbusTCP | `host:5020`, any slave id |
+| ModbusTCP, connection "Telnet" | `host:5021`, slave id 1 (RTU frames over TCP) |
+| ModbusRTU | the serial port in `modbus_rtu.serial` |
+| SiemensS7 | `host`, rack 0, slot 1 (port 102); tags such as `DB1.DBD6` type REAL |
+| GenericEthernetIP | `host`, symbolic tags such as `Tank.Level` |
+
+FUXA's older `EthernetIP` device talks PCCC (SLC 500 and MicroLogix style addresses such as
+`N7:0`), which fakeplc does not serve yet. These were checked against the same client libraries FUXA uses: node-snap7 and nodes7 for
+S7, st-ethernet-ip for EtherNet/IP and modbus-serial for Modbus RTU.
+
 ## When to use something else
 
 - [opcua-sim](https://pypi.org/project/opcua-sim/) simulates OPC UA *devices*
@@ -242,9 +313,7 @@ value with function 6 updates that half.
 
 ## Roadmap
 
-- Docker image `ghcr.io/danshinde/fakeplc`
-- String and array tags
-- Siemens S7 protocol (snap7)
+- Array tags
 - OPC UA security and users
 - Record from a real PLC and replay
 

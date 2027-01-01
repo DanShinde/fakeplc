@@ -123,3 +123,21 @@ def test_example_suite_passes(pytester: pytest.Pytester) -> None:
     pytester.makefile(".yaml", line1=(root / "line1.yaml").read_text())
     pytester.makepyfile(test_example=(root / "test_line1.py").read_text())
     pytester.runpytest().assert_outcomes(passed=4)
+
+
+def test_new_protocols_get_free_ports(pytester: pytest.Pytester) -> None:
+    pytester.makepyfile(
+        """
+        import pytest
+
+        CONFIG = {"opcua": False, "s7": True, "enip": True, "modbus_rtu": True,
+                  "tags": {"A": {"type": "int", "s7": "MW0", "modbus": "hr 0"}}}
+
+        @pytest.mark.fakeplc(CONFIG)
+        def test_it(fake_plc):
+            assert fake_plc.s7_port not in (0, 102)
+            assert fake_plc.enip_port not in (0, 44818)
+            assert fake_plc.modbus_rtu_port not in (0, 5021)
+        """
+    )
+    pytester.runpytest("-p", "no:cacheprovider").assert_outcomes(passed=1)
